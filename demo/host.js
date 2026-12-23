@@ -80,10 +80,24 @@
 
   // Like the real viewer: every mark that goes away is told to the plugin, also when the plugin removed it.
   function gone(ids) {
-    var was = ids.map(function (i) { var x = marks.get(i); marks.delete(i); return x; }).filter(Boolean); draw();
+    var was = ids.map(function (i) { var x = marks.get(i); marks.delete(i); if (i === onMark) onMark = null; return x; }).filter(Boolean); draw();
     setTimeout(function () { was.forEach(function (x) { W.sendEventToAllClients("viewer.onMarkupChanged", { data: { action: "removed", markup: { id: x.m.id } } }); }); }, 5);
   }
-  var loaded = !/late/.test(location.search);
+  var loaded = !/late/.test(location.search), onMark = null;
+  // A click on a mark selects it, and Delete or the bin takes it away, with the same messages as the real viewer.
+  window.hostMark = function (id, late) {
+    if (!marks.has(id)) return; onMark = id; selected = new Set(); draw();
+    if (!late) sayselection();
+    window.hostPick({ position: { x: 0, y: 0, z: 0 }, objectRuntimeId: id, modelId: "markup" });
+    if (late) sayselection();
+  };
+  window.hostChosen = function () { return onMark; };
+  window.hostDelete = function (key) {
+    if (onMark === null) return false;
+    var id = onMark; onMark = null;
+    if (key) W.sendEventToAllClients("viewer.onSectionBoxChanged", { data: { action: "removed" } });
+    sayselection(); gone([id]); return true;
+  };
   window.hostGone = gone; window.hostBoxes = boxes;
   window.hostLoad = function (on) { loaded = on; W.sendEventToAllClients("viewer.onModelStateChanged", { data: { id: S.modelId, state: on ? "loaded" : "unloaded" } }); };
   window.hostReset = function () {                 // what "Reset model" does in the real viewer, in the same order and time
