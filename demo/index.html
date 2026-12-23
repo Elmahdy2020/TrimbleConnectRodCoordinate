@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rod Coordinates practice page</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template: auto 1fr / 1fr 340px; font: 16px/1.4 "Segoe UI", system-ui, sans-serif; color: #10202e; }
+  header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 16px; background: #10202e; color: #fff; }
+  header strong { font-size: 17px; }
+  header span { flex: 1 1 260px; color: #d3dce3; font-size: 14px; }
+  button { min-height: 44px; padding: 0 14px; font: inherit; border-radius: 8px; border: 1px solid #7f92a1; background: transparent; color: #fff; cursor: pointer; }
+  button:hover { background: #25394a; }
+  #view { position: relative; min: 0; overflow: hidden; background: #dfe6eb; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  iframe { width: 100%; height: 100%; border: 0; border-left: 1px solid #c9d2d9; background: #fff; }
+  @media (max-width: 760px) {
+    body { grid-template: auto 45vh 1fr / 1fr; }
+    iframe { border-left: 0; border-top: 1px solid #c9d2d9; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <strong>Practice page</strong>
+  <span>This imitates Trimble Connect with made-up rods. Tap a rod to select it. Drag to turn, pinch or scroll to zoom.</span>
+  <button id="four" type="button">Ground rods</button>
+  <button id="wall" type="button">Wall rods</button>
+  <button id="angled" type="button">Angled rods</button>
+  <button id="dome" type="button">Dome rods</button>
+  <button id="none" type="button">Unselect all</button>
+  <button id="fit" type="button">Show all</button>
+</header>
+<div id="view"><canvas id="c" aria-label="3D view of sample anchor rods"></canvas></div>
+<iframe id="panel" title="Rod Coordinates plugin"></iframe>
+<script src="../lib/trimbleconnect.workspace.api.js"></script>
+<script src="sample-data.js"></script>
+<script src="host.js"></script>
+</body>
+</html>
