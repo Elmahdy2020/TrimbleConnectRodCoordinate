@@ -5,7 +5,7 @@ window.ROD_CONFIG = {
   color: "blue",        // text mark: blue, red, green, pink or black
   pointColor: "pink",   // point: the same choices. Pink is Trimble's own markup color
   showText: true,       // text mark with a line to the point
-  showPoint: false,     // Trimble's own point, with its coordinate on it
+  showPoint: true,      // Trimble's own point, with its coordinate on it
   showLevel: true,      // also write the level (Z)
   labelDistance: 0.6,   // how far the text sits from the rod, in metres
 
