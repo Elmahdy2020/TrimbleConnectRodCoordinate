@@ -10,7 +10,7 @@
   var COLORS = { blue: { r: 0, g: 70, b: 190, a: 255 }, red: { r: 205, g: 10, b: 35, a: 255 }, green: { r: 5, g: 125, b: 60, a: 255 }, pink: { r: 236, g: 0, b: 182, a: 255 }, black: { r: 25, g: 30, b: 35, a: 255 } };
   var ACTIVE = { r: 240, g: 115, b: 0, a: 255 }; // the mark that was pressed in the list. Trimble has no call to select a markup
   var OLD_PINK = { r: 205, g: 5, b: 130 };       // up to version 2.1.0. Pink is now Trimble's own markup color
-  var FIELDS = ["color", "pointColor", "showText", "showPoint", "showLevel", "labelDistance", "shiftE", "shiftN", "rotation"];
+  var FIELDS = ["color", "pointColor", "showText", "showPoint", "keep", "showLevel", "labelDistance", "shiftE", "shiftN", "rotation"];
 
   var api = null, projectId = "default", settings = pick(CFG);
   var marks = new Map();                         // key -> mark, what this panel lists
@@ -19,6 +19,8 @@
   var active = "";                               // key of that mark
   var aim = false;                               // a row was pressed and its mark is about to turn orange
   var ownWork = 0, lastSelection = "";           // when this plugin last touched the view; the selection Trimble told last
+  var asleep = new Map();                        // kept points that are not in the view: key -> saved record
+  var lost = new Map(), viewerAct = 0, syncTimer = 0, lostTimer = 0;     // marks that left the view; when Trimble itself last reset it
   var hidden = false;                            // our marks are taken out of the view, the list stays
   var clicking = "";                             // click mode: "rod" or "face". Every click in the model gives a mark
   var picked = [];                               // current selection
@@ -32,7 +34,7 @@
   var busy = false, queue = Promise.resolve(), selTimer = 0;
 
   var $ = function (id) { return document.getElementById(id); };
-  var ui = { mark: $("mark"), pick: $("pick"), clear: $("clear"), hide: $("hide"), msg: $("message"), notices: $("notices"), list: $("list"), search: $("search"), found: $("found"), more: $("more"), points: $("points"), title: $("pointsTitle"), same: $("same"), face: $("face"), showText: $("showText"), showPoint: $("showPoint"), file: $("file"), csv: $("csv"), xlsx: $("xlsx"), import: $("import"), form: $("form"), formError: $("formError") };
+  var ui = { mark: $("mark"), pick: $("pick"), clear: $("clear"), hide: $("hide"), msg: $("message"), notices: $("notices"), list: $("list"), search: $("search"), found: $("found"), more: $("more"), points: $("points"), title: $("pointsTitle"), same: $("same"), face: $("face"), showText: $("showText"), showPoint: $("showPoint"), keep: $("keep"), file: $("file"), csv: $("csv"), xlsx: $("xlsx"), import: $("import"), form: $("form"), formError: $("formError") };
 
   function pick(o) {
     var r = {};
@@ -64,8 +66,9 @@
     ui.face.disabled = busy && clicking !== "face";
     ui.face.textContent = clicking === "face" ? "Stop face" : "Pick face";
     ui.face.setAttribute("aria-pressed", String(clicking === "face"));
-    ui.clear.disabled = ui.hide.disabled = ui.csv.disabled = ui.xlsx.disabled = busy || !marks.size;
-    ui.showText.disabled = ui.showPoint.disabled = ui.import.disabled = busy;
+    ui.hide.disabled = ui.csv.disabled = ui.xlsx.disabled = busy || !marks.size;
+    ui.clear.disabled = busy || !(marks.size || asleep.size);
+    ui.showText.disabled = ui.showPoint.disabled = ui.keep.disabled = ui.import.disabled = busy;
     ui.hide.textContent = hidden ? "Show marks" : "Hide marks";
     ui.hide.setAttribute("aria-pressed", String(hidden));
   }
@@ -581,7 +584,7 @@
   }
 
   function render() {
-    ui.notices.replaceChildren.apply(ui.notices, notices.map(function (t) { return el("p", "notice", t); }));
+    ui.notices.replaceChildren.apply(ui.notices, notices.concat(sleepers()).map(function (t) { return el("p", "notice", t); }));
     ui.points.hidden = !marks.size;
     ui.title.textContent = "Points (" + marks.size + ")";
     rows();
@@ -674,11 +677,18 @@
       await draw(Array.from(marks.values()));
       hidden = false;
     }
+    save();
     render();
     say(on ? "Marks hidden. The list stays here." : "Marks shown.");
   }
 
   async function clearAll() {
+    if (!marks.size && asleep.size) {            // only kept points are left that cannot be shown now
+      var n = asleep.size;
+      asleep.clear(); save(); render();
+      say(plural(n, "kept point") + " deleted.");
+      return;
+    }
     var ids = [];
     marks.forEach(function (m) { ids = ids.concat(idsOf(m)); });
     await removeIds(ids);
@@ -687,24 +697,102 @@
     marks.clear(); waiting.clear(); offerSame(null); notices = [];
     save();
     render();
-    say("Marks cleared.");
+    say("Marks cleared." + (asleep.size ? " Press Clear marks again to delete the kept points that are not shown." : ""));
   }
 
-  /* Marks survive in the view when the panel is closed. Their names are kept on this device, so
-   * the list comes back complete and opening the plugin twice does not double anything. */
+  /* Marks survive in the view when the panel is closed, but not a page refresh or "Reset model".
+   * So every point is kept on this device, and comes back until the user deletes it. */
   function pointsKey() { return "rod-points:" + projectId; }
+  function hiddenKey() { return "rod-hidden:" + projectId; }
+  function xyz(p) { return [p.x, p.y, p.z]; }
+  function vec(a) { return { x: a[0], y: a[1], z: a[2] }; }
+  function record(m) {
+    var e = m.end;
+    return { k: m.key, n: m.name || "", f: m.face || "", w: m.reason || "", t: xyz(m.tip), d: xyz(m.dir), l: m.noLevel ? 1 : 0, i: m.id, p: m.dot == null ? -1 : m.dot, s: m.wide || m.dia || 0,
+      o: m.modelId || "", b: m.box ? xyz(m.box.min).concat(xyz(m.box.max)) : 0, x: e ? [e.positionX, e.positionY, e.positionZ] : 0, a: e && m.auto && far(e, m.auto) <= 1 ? 1 : 0,
+      c: m.chosen ? 1 : 0, y: m.straight ? 1 : 0, e: m.ends ? m.ends.map(function (q) { return [xyz(q.tip), xyz(q.dir)]; }) : 0, u: m.status === "ok" ? 0 : 1 };
+  }
+  function records() {
+    marks.forEach(function (m, k) { asleep.delete(k); });      // marked again: the new one counts
+    return Array.from(marks.values(), record).concat(settings.keep ? Array.from(asleep.values()) : []);
+  }
   function save() {
     try {
-      localStorage.setItem(pointsKey(), JSON.stringify(Array.from(marks.values(), function (m) {
-        return { k: m.key, n: m.name || "", f: m.face || "", w: m.reason || "", t: [m.tip.x, m.tip.y, m.tip.z], d: [m.dir.x, m.dir.y, m.dir.z], l: m.noLevel ? 1 : 0, i: m.id, p: m.dot == null ? -1 : m.dot, s: m.wide || m.dia || 0 };
-      })));
-    } catch (e) { console.warn(e); }             // storage blocked: only the names are lost
+      localStorage.setItem(pointsKey(), JSON.stringify(records()));
+      if (hidden && settings.keep && marks.size) localStorage.setItem(hiddenKey(), "1"); else localStorage.removeItem(hiddenKey());
+    } catch (e) { console.warn(e); }             // storage blocked: nothing is kept
+  }
+  function fromRecord(r) {
+    var tip = vec(r.t), dir = vec(r.d), ends = r.e ? r.e.map(function (q) { return { tip: vec(q[0]), dir: vec(q[1]) }; }) : null;
+    var here = ends && ends.find(function (q) { return samePlace(q.tip, tip); });
+    if (here) tip = here.tip; else ends = null;
+    var end = r.x ? { positionX: r.x[0], positionY: r.x[1], positionZ: r.x[2] } : null;
+    return { key: r.k, modelId: r.o || (/^(in|old):/.test(r.k) ? "" : r.k.split(":")[0]), id: r.i, name: r.n, face: r.f, reason: r.w, noLevel: !!r.l, wide: r.s || 0, tip: tip, dir: dir,
+      box: r.b ? { min: vec(r.b.slice(0, 3)), max: vec(r.b.slice(3)) } : undefined, end: end, auto: r.a ? end : null, chosen: !!r.c, straight: !!r.y, ends: ends, status: "ok" };
+  }
+  function sameBox(a, b) { return samePlace(a.min, b.min) && samePlace(a.max, b.max); }
+
+  /* Brings kept points back into the view. A point of a model is shown only when that model is open and
+   * its part still has exactly the same box: then the saved end is still the right one. Reads only those parts. */
+  async function wake() {
+    if (!settings.keep || !asleep.size) return;
+    var list = [], byModel = new Map(), open = new Set((await api.viewer.getModels("loaded") || []).map(function (m) { return m.id; }));
+    asleep.forEach(function (r, k) {
+      var m = fromRecord(r);
+      if (/^in:/.test(k)) { list.push(m); return; }            // imported numbers do not depend on a model
+      if (r.u || !m.box || /^old:/.test(k)) { asleep.delete(k); return; }       // cannot be proven
+      r.away = !open.has(m.modelId); r.other = r.away && open.size > 0;
+      if (r.away) return;
+      if (!byModel.has(m.modelId)) byModel.set(m.modelId, []);
+      byModel.get(m.modelId).push(m);
+    });
+    for (var pair of byModel) {
+      var now = null;
+      try { now = await boxesOf(pair[0], Array.from(new Set(pair[1].map(function (m) { return m.id; })))); } catch (e) { console.warn(e); }
+      pair[1].forEach(function (m) {
+        var r = asleep.get(m.key), box = now && now.get(m.id);
+        if (!now || !now.size) r.away = true;                  // the model is not ready yet
+        else if (box && sameBox(box, m.box)) list.push(m);
+        else r.changed = true;
+      });
+    }
+    if (!list.length) return;
+    if (!hidden) await draw(list);
+    list.forEach(function (m) { asleep.delete(m.key); marks.set(m.key, m); });
+    say(plural(list.length, "kept point") + (list.length === 1 ? " is" : " are") + " back.");
+  }
+  function sleepers() {
+    var away = 0, changed = 0, out = [];
+    asleep.forEach(function (r) { if (r.changed) changed++; else if (r.other) away++; });
+    if (changed) out.push(plural(changed, "kept point") + (changed === 1 ? " is" : " are") + " not shown: the part has changed in the model. Mark it again.");
+    if (away) out.push(plural(away, "kept point") + (away === 1 ? " is" : " are") + " not shown: the model is not open, or it has a new version.");
+    return out;
+  }
+
+  /* Makes the view and the list agree with what is kept: at the start, and after Trimble cleared the view. */
+  async function resync(known) {
+    known = known || records();
+    lost.clear();
+    active = ""; aim = false;
+    marks = new Map();
+    asleep = new Map(settings.keep ? known.map(function (r) { delete r.away; delete r.other; delete r.changed; return [r.k, r]; }) : []);
+    await adopt(known);
+    try { await wake(); } catch (e) { console.warn(e); }
+    var at = new Map(known.map(function (r, i) { return [r.k, i]; }));
+    marks = new Map(Array.from(marks).sort(function (a, b) { return (at.has(a[0]) ? at.get(a[0]) : -1) - (at.has(b[0]) ? at.get(b[0]) : -1); }));
+    save();
+    render();
+  }
+  function viewerDid(redraw) {                   // Trimble reset the view, opened another view, or opened or closed a model
+    viewerAct = Date.now();
+    if (!redraw || !settings.keep || !(marks.size || asleep.size)) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () { job(function () { return resync(); }); }, 700);
   }
   function samePlace(a, b) { return Math.abs(a.x - b.x) <= 0.0006 && Math.abs(a.y - b.y) <= 0.0006 && Math.abs(a.z - b.z) <= 0.0006; }
-  async function adopt() {
+  async function adopt(known) {
     var got = await Promise.all([api.markup.getTextMarkups(), api.markup.getArrowMarkups(), api.markup.getSinglePointMarkups ? api.markup.getSinglePointMarkups() : []]);
-    var known = [], arrows = got[1] || [], spare = [], change = [], n = 0;
-    try { known = JSON.parse(localStorage.getItem(pointsKey())) || []; } catch (e) { /* storage blocked */ }
+    var arrows = got[1] || [], spare = [], change = [], n = 0;
     function same(a, b) {
       return a && b && ["positionX", "positionY", "positionZ"].every(function (k) { return Math.abs(a[k] - b[k]) <= 1; });
     }
@@ -717,9 +805,8 @@
       var m = Array.from(marks.values()).find(function (o) { return samePlace(o.tip, tip); });
       if (m || !make) return m;
       var k = known.find(function (r) { return samePlace({ x: r.t[0], y: r.t[1], z: r.t[2] }, tip); });
-      m = { key: k ? k.k : "old:" + [tip.x, tip.y, tip.z].join(), id: k ? k.i : 0, name: k ? k.n : "Point " + ++n, face: k ? k.f : "", reason: k ? k.w : "", noLevel: !!(k && k.l), wide: k && k.s || 0,
-        tip: tip, dir: k ? { x: k.d[0], y: k.d[1], z: k.d[2] } : { x: 0, y: 0, z: 1 }, status: "ok", chosen: false };
-      marks.set(m.key, m);
+      m = k ? fromRecord(k) : { key: "old:" + [tip.x, tip.y, tip.z].join(), id: 0, name: "Point " + ++n, face: "", reason: "", noLevel: false, wide: 0, tip: tip, dir: { x: 0, y: 0, z: 1 }, status: "ok", chosen: false };
+      marks.set(m.key, m); asleep.delete(m.key);
       return m;
     }
     (got[0] || []).forEach(function (t) {
@@ -732,7 +819,8 @@
       extra.forEach(function (a) { spare.push(a.id); });
       var m = markAt(t.start, true);
       if (m.text != null) { spare.push(t.id); return; }
-      m.text = t.id; m.end = place(t.end);
+      m.text = t.id;
+      if (!m.end || far(m.end, t.end) > 1) { m.end = place(t.end); m.auto = null; }
       if (/CHECK\s*$/.test(t.text)) { m.status = "check"; m.reason = "From an older version, not proven. Pick this rod again."; }
       if (t.text.replace(/\r/g, "") !== G.markText(m, settings) || isActive(t.color)) change.push(m);     // for example still in metres
     });
@@ -751,8 +839,13 @@
     marks.forEach(function (m) { if (change.indexOf(m) < 0 && ((m.text != null) !== !!settings.showText || (m.dot != null) !== !!settings.showPoint)) change.push(m); });
     await removeIds(spare);
     await draw(change);
-    save();
-    render();
+    // Marks from an older version have no box saved yet. Without it they could not come back later.
+    var bare = new Map();
+    marks.forEach(function (m) { if (!m.box && m.modelId) { if (!bare.has(m.modelId)) bare.set(m.modelId, []); bare.get(m.modelId).push(m); } });
+    for (var pair of bare) try {
+      var boxes = await boxesOf(pair[0], pair[1].map(function (m) { return m.id; }));
+      pair[1].forEach(function (m) { m.box = boxes.get(m.id); });
+    } catch (e) { console.warn(e); }
   }
 
   // ---------- import and export ----------
@@ -829,6 +922,7 @@
     try {
       var saved = JSON.parse(localStorage.getItem(storeKey())) || {};
       if (!saved.look && saved.pointColor === "red") delete saved.pointColor;      // red was the default until 2.1.0, not a choice
+      if (!(saved.look >= 3)) delete saved.showPoint;          // "off" was the default until 2.1.4, saved with any other setting
       Object.assign(settings, pick(saved));
     } catch (e) { /* storage blocked */ }
     if (!COLORS[settings.color]) settings.color = "blue";
@@ -861,12 +955,17 @@
     if (!next) return;
     job(async function () {
       if (JSON.stringify(next) === JSON.stringify(pick(settings))) return;
-      await setHidden(false);
+      if (next.keep === settings.keep) await setHidden(false);
       await readEnds();                          // nothing moves: only the numbers and the color change
-      var was = settings;
+      var was = settings, onlyKeep = was.keep !== next.keep && JSON.stringify(Object.assign({}, next, { keep: was.keep })) === JSON.stringify(pick(was));
       settings = next;
       var saved = true;
-      try { localStorage.setItem(storeKey(), JSON.stringify(Object.assign({ look: 2 }, settings))); } catch (e) { saved = false; }
+      try { localStorage.setItem(storeKey(), JSON.stringify(Object.assign({ look: 3 }, settings))); } catch (e) { saved = false; }
+      if (onlyKeep) {
+        save(); render();
+        say(!settings.keep ? "Points are gone after the next refresh." : saved ? "Points stay after a refresh, until you delete them." : "This browser blocks saving, so points cannot be kept.", settings.keep && !saved);
+        return;
+      }
       var list = Array.from(marks.values());
       if (was.labelDistance !== settings.labelDistance) list.forEach(function (m) { m.end = null; });   // the one setting that moves the text
       await draw(list);
@@ -895,6 +994,8 @@
     if (event === "viewer.onToolChanged" && clicking && data && data.data && data.data.new && data.data.new !== "selection") {
       clicking = ""; buttons(); say("Picking is off.");  // another tool was chosen in the viewer
     }
+    if (event === "viewer.onModelReset" || event === "view.onViewAction" || event === "viewer.onModelStateChanged") viewerDid(true);
+    if (event === "viewer.onSectionBoxChanged" && data && data.data && data.data.action === "removed") viewerDid(false);    // the first thing "Reset model" does
     if (event === "viewer.onMarkupChanged" && data && data.data && data.data.action === "removed") forget(data.data.markup);
   }
   /* Esc in the 3D view, or a choice in Trimble's own lists, sends only "selection changed". But Trimble
@@ -905,15 +1006,35 @@
     lastSelection = now;
     if (!busy && !same && Date.now() - ownWork > 1500) release();
   }
-  function forget(markup) {                      // the user deleted one of our marks by hand
+  /* One of our marks left the view. The user deleted it by hand, or Trimble cleared the view: "Reset model"
+   * removes every mark first and says so a second later. So wait a moment before a point is given up. */
+  function forget(markup) {
     var id = markup && markup.id;
     if (busy || id === undefined) return;
     var gone = Array.from(marks.values()).find(function (m) { return m.text === id || m.dot === id; });
     if (!gone) return;
-    marks.delete(gone.key);
+    lost.set(id, { m: gone, at: Date.now() });
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(function () { job(giveUp); }, settings.keep ? 2500 : 0);
+  }
+  async function giveUp() {
+    if (!lost.size) return;
+    var list = Array.from(lost), ids = [];
+    if (settings.keep) {
+      if (list.some(function (g) { return viewerAct > g[1].at - 1500; })) return resync();
+      if (!(await api.viewer.getModels("loaded") || []).length) return;        // the viewer is closing
+    }
+    lost.clear();
+    list.forEach(function (g) {
+      var m = g[1].m;
+      if (marks.get(m.key) !== m || (m.text !== g[0] && m.dot !== g[0])) return;               // drawn again since then
+      marks.delete(m.key);
+      if (m.key === active) active = "";
+      ids = ids.concat(idsOf(m));
+    });
+    await removeIds(ids.filter(function (i) { return !list.some(function (g) { return g[0] === i; }); }));     // its text or its point goes too
     save();
     render();
-    job(function () { return removeIds(idsOf(gone).filter(function (i) { return i !== id; })); });   // its text or its point goes too
   }
 
   async function start() {
@@ -937,6 +1058,7 @@
     ui.face.addEventListener("click", function () { job(function () { return setClicking(clicking === "face" ? "" : "face"); }); });
     ui.showText.addEventListener("change", settingsChanged);
     ui.showPoint.addEventListener("change", settingsChanged);
+    ui.keep.addEventListener("change", settingsChanged);
     ui.import.addEventListener("click", function () { ui.file.click(); });
     ui.file.addEventListener("change", function () { var f = ui.file.files[0]; job(function () { return importFile(f).finally(function () { ui.file.value = ""; }); }); });
     ui.csv.addEventListener("click", function () { exportFile("csv"); });
@@ -950,8 +1072,15 @@
     ui.hide.addEventListener("click", function () { job(function () { return setHidden(!hidden); }); });
     ui.clear.addEventListener("click", function () { job(clearAll); });
     await job(async function () {
-      try { await adopt(); } catch (e) { console.warn(e); }
-      await markSelection();                     // rod selected first, then plugin opened: mark at once
+      var known = [];
+      try { known = JSON.parse(localStorage.getItem(pointsKey())) || []; hidden = !!settings.keep && known.length > 0 && localStorage.getItem(hiddenKey()) === "1"; } catch (e) { /* storage blocked */ }
+      try { await resync(known); } catch (e) { console.warn(e); }
+      if (!marks.size && !asleep.size) hidden = false;
+      var back = marks.size;
+      if (!back || countOf(await readSelection())) await markSelection();      // rod selected first, then plugin opened: mark at once
+    });
+    [3000, 10000, 30000].forEach(function (ms) {               // the model may open after the plugin
+      setTimeout(function () { if (Array.from(asleep.values()).some(function (r) { return r.away; })) job(function () { return wake().then(function () { save(); render(); }); }); }, ms);
     });
   }
 
