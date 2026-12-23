@@ -41,9 +41,9 @@
   W.expose({
     viewer: {
       getSelection: record("getSelection", function () { return selected.size ? [{ modelId: S.modelId, objectRuntimeIds: Array.from(selected) }] : []; }),
-      getObjectBoundingBoxes: record("getObjectBoundingBoxes", function (model, ids) { return ids.map(byId).filter(Boolean).map(function (o) { return { id: o.id, boundingBox: boxes.get(o.id) || S.trimbleBox(o) }; }); }),
+      getObjectBoundingBoxes: record("getObjectBoundingBoxes", function (model, ids) { return (loaded ? ids : []).map(byId).filter(Boolean).map(function (o) { return { id: o.id, boundingBox: boxes.get(o.id) || S.trimbleBox(o) }; }); }),
       getLoadedModel: record("getLoadedModel", function () { return noFile ? undefined : { id: S.modelId, blob: file }; }),
-      getModels: record("getModels", function () { return [{ id: S.modelId, state: "loaded" }]; }),
+      getModels: record("getModels", function () { return loaded ? [{ id: S.modelId, state: "loaded" }] : []; }),
       getHierarchyChildren: record("getHierarchyChildren", function (model, ids) { return S.objects.filter(function (o) { return ids.indexOf(o.parent) >= 0; }).map(function (o) { return { id: o.id, fileId: S.modelId, name: o.name }; }); }),
       getObjectProperties: record("getObjectProperties", function (model, ids) { return ids.map(byId).map(function (o) { 
         var r = { id: o.id, class: o.cls, product: { name: o.name } }, s = o.solids[0];
@@ -70,7 +70,7 @@
       addTextMarkup: record("addTextMarkup", addMarks("text")), getTextMarkups: record("getTextMarkups", listMarks("text")),
       addArrowMarkups: record("addArrowMarkups", addMarks("arrow")), getArrowMarkups: record("getArrowMarkups", listMarks("arrow")),
       addSinglePointMarkups: record("addSinglePointMarkups", addMarks("point")), getSinglePointMarkups: record("getSinglePointMarkups", listMarks("point")),
-      removeMarkups: record("removeMarkups", function (ids) { (ids || Array.from(marks.keys())).forEach(function (i) { marks.delete(i); }); draw();
+      removeMarkups: record("removeMarkups", function (ids) { gone(ids || Array.from(marks.keys()));
         setTimeout(function () { sayselection(); sayselection(); }, 5);              // seen in the real viewer: every removed mark also says "selection changed", twice
       })
     },
@@ -78,6 +78,19 @@
   });
   window.addEventListener("message", W.dispatcherEventListener);
 
+  // Like the real viewer: every mark that goes away is told to the plugin, also when the plugin removed it.
+  function gone(ids) {
+    var was = ids.map(function (i) { var x = marks.get(i); marks.delete(i); return x; }).filter(Boolean); draw();
+    setTimeout(function () { was.forEach(function (x) { W.sendEventToAllClients("viewer.onMarkupChanged", { data: { action: "removed", markup: { id: x.m.id } } }); }); }, 5);
+  }
+  var loaded = !/late/.test(location.search);
+  window.hostGone = gone; window.hostBoxes = boxes;
+  window.hostLoad = function (on) { loaded = on; W.sendEventToAllClients("viewer.onModelStateChanged", { data: { id: S.modelId, state: on ? "loaded" : "unloaded" } }); };
+  window.hostReset = function () {                 // what "Reset model" does in the real viewer, in the same order and time
+    W.sendEventToAllClients("viewer.onSectionBoxChanged", { data: { action: "removed" } });
+    gone(Array.from(marks.keys()));
+    setTimeout(function () { W.sendEventToAllClients("viewer.onModelReset", {}); }, 1040);
+  };
   function sayselection() { W.sendEventToAllClients("viewer.onSelectionChanged", { data: selected.size ? [{ modelId: S.modelId, objectRuntimeIds: Array.from(selected) }] : [] }); }
   function select(ids) { selected = new Set(ids); draw(); sayselection(); }
   window.hostPick = function (detail) { W.sendEventToAllClients("viewer.onPicked", { data: detail }); };
