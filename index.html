@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rod Coordinates</title>
+<link rel="stylesheet" href="style.css?v=2.1.4">
+</head>
+<body>
+<header>
+  <h1>Rod Coordinates</h1>
+  <a href="help.html" target="_blank" rel="noopener">Help</a>
+</header>
+
+<main>
+  <div class="actions">
+    <button id="mark" class="primary" type="button" disabled>Connecting…</button>
+    <button id="pick" class="primary" type="button" disabled>Pick</button>
+    <button id="hide" type="button" disabled>Hide marks</button>
+    <button id="clear" type="button" disabled>Clear marks</button>
+  </div>
+  <div class="small">
+    <label class="tick"><input type="checkbox" id="showText" disabled> Mark</label>
+    <label class="tick"><input type="checkbox" id="showPoint" disabled> Point</label>
+    <button id="face" type="button" disabled title="Only when a rod is missed or its point is wrong">Pick face</button>
+  </div>
+  <p id="message" role="status" aria-live="polite">Connecting to Trimble Connect…</p>
+  <div id="notices"></div>
+  <button id="same" type="button" hidden></button>
+</main>
+
+<details id="points" hidden>
+  <summary id="pointsTitle">Points</summary>
+  <input id="search" type="search" placeholder="Search name or coordinate" aria-label="Search name or coordinate" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+  <p id="found" role="status"></p>
+  <ol id="list" aria-label="Marked points"></ol>
+  <button id="more" type="button" hidden></button>
+</details>
+
+<details id="files" hidden>
+  <summary>Import and export</summary>
+  <p>Coordinates in mm. Row 1 has the names of the columns: E and N (or X and Y), and Z and Name if you have them.</p>
+  <input type="file" id="file" accept=".csv,.txt,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+  <div class="actions">
+    <button id="import" type="button">Import CSV or Excel</button>
+    <button id="csv" type="button">Export CSV</button>
+    <button id="xlsx" type="button">Export Excel</button>
+  </div>
+</details>
+
+<details id="settings" hidden>
+  <summary>Settings</summary>
+  <form id="form" novalidate>
+    <label>Mark color
+      <select name="color"><option value="blue">Blue</option><option value="red">Red</option><option value="green">Green</option><option value="pink">Pink</option><option value="black">Black</option></select>
+    </label>
+    <label>Point color
+      <select name="pointColor"><option value="blue">Blue</option><option value="red">Red</option><option value="green">Green</option><option value="pink">Pink</option><option value="black">Black</option></select>
+    </label>
+    <label>Text distance
+      <select name="labelDistance"><option value="0.3">Near</option><option value="0.6">Normal</option><option value="1.2">Far</option></select>
+    </label>
+    <label class="tick"><input type="checkbox" name="showLevel"> Show Z</label>
+    <fieldset>
+      <legend>Site grid shift</legend>
+      <p>Leave at 0 when the model is already in site coordinates. Saved for this project on this device.</p>
+      <label>Add to E (mm) <input name="shiftE" inputmode="decimal" autocomplete="off"></label>
+      <label>Add to N (mm) <input name="shiftN" inputmode="decimal" autocomplete="off"></label>
+      <label>Rotation (°) <input name="rotation" inputmode="decimal" autocomplete="off"></label>
+      <p id="formError" class="error" role="alert"></p>
+    </fieldset>
+  </form>
+</details>
+<footer>By Mohamed Elmahdy</footer>
+
+<script src="lib/trimbleconnect.workspace.api.js"></script>
+<script src="config.js?v=2.1.4"></script>
+<script src="geometry.js?v=2.1.4"></script>
+<script src="brep.js?v=2.1.4"></script>
+<script src="search.js?v=2.1.4"></script>
+<script src="sheet.js?v=2.1.4"></script>
+<script src="app.js?v=2.1.4"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+    "title":  "Rod Coordinates",
+    "description":  "Marks the centre of the outer end of the selected rods with E and N.",
+    "url":  "https://elmahdy2020.github.io/TrimbleConnectRodCoordinate/index.html",
+    "icon":  "https://elmahdy2020.github.io/TrimbleConnectRodCoordinate/icon.png",
+    "infoUrl":  "https://elmahdy2020.github.io/TrimbleConnectRodCoordinate/help.html",
+    "extensionType":  [
+                          "3dviewer"
+                      ],
+    "enabled":  true
+}
