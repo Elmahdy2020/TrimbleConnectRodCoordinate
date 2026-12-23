@@ -715,9 +715,10 @@
     return out;
   }
 
-  /* If every coordinate is exactly a 32-bit number, the model was stored in low
-   * precision. Far from 0,0 that rounds positions by centimetres. Returns the
-   * rounding step in metres, or 0 when precision is fine. */
+  /* If every coordinate is exactly a 32-bit number, the model may be stored in low
+   * precision. Far from 0,0 that rounds positions by centimetres. A part drawn on round
+   * numbers looks the same, so this alone proves nothing. Returns the rounding step in
+   * metres that is possible, or 0 when precision is fine. */
   function roundingStep(boxes) {
     var vals = [];
     boxes.forEach(function (b) { vals.push(b.min.x, b.max.x, b.min.y, b.max.y); });
@@ -728,10 +729,15 @@
     return step >= 0.001 ? step : 0;
   }
 
+  /* Proof of full precision: a coordinate that a rounded model cannot have. */
+  function isFine(b) {
+    return [b.min.x, b.max.x, b.min.y, b.max.y].some(function (v) { return Math.abs(v) >= 8192 && Math.abs(v - Math.fround(v)) > 0.0001; });
+  }
+
   var api = {
     validBox: validBox, diameterOf: diameterOf, lengthOf: lengthOf, solveSide: solveSide, fromTaps: fromTaps, classify: classify, endOf: endOf, setEnd: setEnd, analyse: analyse,
     tapEnd: tapEnd, clickPoint: clickPoint, distance: function (a, b) { return len(sub(a, b)); }, topOf: topOf, roomAt: roomAt, maybeRod: maybeRod, likeKnown: likeKnown, axisFrom: axisFrom, nearEnd: nearEnd, halfOf: halfOf, sameWay: sameWay, moveEnd: moveEnd, otherEnd: otherEnd, isRod: isRod, viewOf: viewOf, sameShape: sameShape, toSite: toSite, fromSite: fromSite, whole: whole, learn: learn, byFamily: byFamily, faceCentre: faceCentre, markText: markText,
-    isOurText: isOurText, labelPoints: labelPoints, lookOf: lookOf, roundingStep: roundingStep
+    isOurText: isOurText, labelPoints: labelPoints, lookOf: lookOf, roundingStep: roundingStep, isFine: isFine
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RodGeometry = api;

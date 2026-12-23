@@ -400,6 +400,27 @@
   }
   function sameBox(a, b) { return ["x", "y", "z"].every(function (k) { return Math.abs(a.min[k] - b.min[k]) <= 0.0005 && Math.abs(a.max[k] - b.max[k]) <= 0.0005; }); }
 
+  /* Does the file put this object at exactly this place? Its placements are stored in full precision. */
+  async function placed(f, it, move) {
+    var T = f.table, H = f.head, list = [];
+    for (var i = 1; i < T.length; i += 5) if (T[i] === it.id) list.push(i - 1);
+    return (await f.run([it], function () {
+      if (!list.length || it.id >= H.entities.n) throw new Error("no shape");
+      return { ok: sameBox(boxOf(cornersOf(f, it.id, list, move)), it.box) };
+    }))[0].ok === true;
+  }
+  function cornersOf(f, id, list, move) {
+    var T = f.table, H = f.head, out = [], world = place(f, H.entities.p + 64 * id + 16);
+    list.forEach(function (k) {
+      var def = T[k + 2], d = H.defs.p + 32 * def, m = times(world, place(f, H.places.p + 48 * T[k]));
+      if (def >= H.defs.n || T[k] >= H.places.n) throw new Error("bad table");
+      if (move) m = times(move, m);
+      var lo = f.v3(d + 8), hi = f.v3(d + 20);
+      for (var c = 0; c < 8; c++) out.push(apply(m, V(c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z)));
+    });
+    return out;
+  }
+
   /* items: [{ id, box }], box from Trimble. move: the placement of the model in the view, or null.
    * Gives for each item { rods } or { error }. */
   async function rods(f, items, move) {
@@ -436,7 +457,7 @@
     return { p: V(o.x / 1000, o.y / 1000, o.z / 1000), x: x, y: cross(z, x), z: z };
   }
 
-  var api = { open: open, rods: rods, outer: outer, clickedEnd: clickedEnd, isU: isU, distance: distance, straight: straight, moveOf: moveOf, shaftsOf: shaftsOf, rodsOf: rodsOf };
+  var api = { open: open, rods: rods, placed: placed, outer: outer, clickedEnd: clickedEnd, isU: isU, distance: distance, straight: straight, moveOf: moveOf, shaftsOf: shaftsOf, rodsOf: rodsOf };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RodBrep = api;
 })(typeof window !== "undefined" ? window : globalThis);

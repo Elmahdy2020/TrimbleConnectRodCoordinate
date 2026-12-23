@@ -21,6 +21,9 @@
   var ownWork = 0, lastSelection = "";           // when this plugin last touched the view; the selection Trimble told last
   var asleep = new Map();                        // kept points that are not in the view: key -> saved record
   var lost = new Map(), viewerAct = 0, syncTimer = 0, lostTimer = 0;     // marks that left the view; when Trimble itself last reset it
+  var mine = new Set(), chosen = new Set();      // markups this plugin takes away itself; markups the user clicked last
+  var undo = [];                                 // points just deleted: "Reset model" says only later that it was the one
+  var onActive = 0, escTimer = 0;                // when the orange mark itself was clicked last
   var hidden = false;                            // our marks are taken out of the view, the list stays
   var clicking = "";                             // click mode: "rod" or "face". Every click in the model gives a mark
   var picked = [];                               // current selection
@@ -29,6 +32,7 @@
   var shapes = new Map();                        // angled rods whose end is known, by size and box size
   var families = [];                             // solved rods: the next one with the same box and angle needs only one click
   var lengths = [];                              // rod lengths proven by the model's own start points
+  var fine = new Set();                          // models that gave at least one position finer than a rounded one can be
   var readers = new Map();                       // per model: the file Trimble has open, read in small pieces
   var waiting = new Map(), alike = [], model = null;   // selected rods that still need a click; those like the last one
   var busy = false, queue = Promise.resolve(), selTimer = 0;
@@ -115,6 +119,7 @@
     parts.forEach(function (p) {
       (p || []).forEach(function (b) { if (b && G.validBox(b.boundingBox)) out.set(b.id, b.boundingBox); });
     });
+    if (!fine.has(modelId)) out.forEach(function (b) { if (G.isFine(b)) fine.add(modelId); });
     return out;
   }
 
@@ -162,6 +167,27 @@
     var info = await detailsOf(modelId, Array.from(wanted.keys()));
     return { missing: missing, items: Array.from(wanted, function (w) { return item(modelId, w[0], w[1], info.get(w[0])); }) };
   }
+
+  /* Far from 0,0 a badly stored model has every position rounded, by up to 250 mm at site coordinates. A part
+   * drawn on round numbers looks the same. So look for proof: another part near it with a finer position, or
+   * the model file that puts this part at exactly this place. True: no proof, and then no number is written. */
+  async function isRough(it) {
+    if (!it.box || it.exact || fine.has(it.modelId) || !G.roundingStep([it.box])) return false;
+    var near = [], got = null;
+    for (var k = 1; k <= 60; k++) { near.push(it.id + k); if (it.id > k) near.push(it.id - k); }
+    try { await boxesOf(it.modelId, near); } catch (e) { console.warn(e); }
+    if (fine.has(it.modelId)) return false;
+    try {
+      var file = await readerOf(it.modelId);
+      if (file) got = await B.placed(file, it, null);
+      if (file && !got) {
+        var spec = (await api.viewer.getModels("loaded") || []).find(function (m) { return m.id === it.modelId; }), move = B.moveOf(spec && spec.placement);
+        if (move) got = await B.placed(file, it, move);
+      }
+    } catch (e) { console.warn(e); }
+    return !got;
+  }
+  var ROUGH = "Trimble Connect gives only a rounded position for that part, so no number was written.";
 
   // ---------- the real shape ----------
 
@@ -255,6 +281,7 @@
   async function removeIds(ids) {
     ids = ids.filter(function (id) { return id !== undefined && id !== null; });
     if (!ids.length) return;
+    ids.forEach(function (id) { mine.add(id); });
     try { await api.markup.removeMarkups(ids); }
     catch (e) {                                  // one was already deleted by hand: remove the rest singly
       for (var id of ids) { try { await api.markup.removeMarkups([id]); } catch (e2) { console.warn(e2); } }
@@ -369,7 +396,9 @@
       if (m.status !== "ok" || (m.top && !CFG.allParts)) { m.top = false; m.status = "hold"; }    // not proven: no number
       if (m.top && !m.chosen) { m.key = faceKey(m); m.face = "top"; }   // one object can have a mark on each face
       return m;
-    }).concat(exact).map(function (m) {
+    }).concat(exact), rough = 0;
+    for (var i = 0; i < list.length; i++) if (list[i].status !== "hold" && await isRough(list[i])) { list[i].status = "rough"; rough++; }
+    list = list.filter(function (m) { return m.status !== "rough"; }).map(function (m) {
       var before = marks.get(m.key);
       if (!before) return m;
       if (before.chosen && before.box && G.sameShape(before.box, m.box)) return before;   // keep the end the user picked
@@ -394,13 +423,12 @@
     if (held.length) bits.push(plural(held.length, "rod") + (held.length === 1 ? " needs" : " need") + " a click: press Pick and click the round end." + (real.failed ? " Trimble Connect did not give the shape of this model." : ""));
     if (res.joined) bits.push(plural(res.joined, "nut or plate", "nuts or plates") + " joined to the rod.");
     if (missing) bits.push(plural(missing, "object") + " had no position.");
-    say(bits.join(" "), missing > 0);
+    if (rough) bits.push(rough === 1 ? ROUGH : "Trimble Connect gives only rounded positions for " + rough + " parts, so no numbers were written for them.");
+    say(bits.join(" "), missing + rough > 0);
   }
 
   function setNotices(list) {
     notices = [];
-    var step = G.roundingStep(list.filter(function (m) { return m.box; }).map(function (m) { return m.box; }));
-    if (step) notices.push("This model is stored in low precision here. Positions can be rounded by about " + Math.ceil(step * 1000) + " mm. Do not set out from these numbers.");
     var shifted = settings.shiftE || settings.shiftN || settings.rotation;
     var far = Math.max.apply(null, list.map(function (m) { return Math.max(Math.abs(m.tip.x), Math.abs(m.tip.y)); }));
     if (!shifted && far < 10000) notices.push("These are small numbers. Check one known point: the model may use local coordinates, not the site grid.");
@@ -439,6 +467,7 @@
     if (rods && !m) { say("Click the flat end of this rod that you want."); return; }
     if (!m) hit = hitOf(it, d);
     if (hit && (!hit.tip || hit.status !== "ok")) { say(hit.ask || "Click the round end of this rod. Its side is not enough here."); return; }   // not proven: no number
+    if (!m && await isRough(it)) { say(ROUGH, true); return; }
     await setHidden(false);                      // a new mark shows all marks again
     if (hit) m = markOf(it, hit);
     if (hit && hit.face) m.key = faceKey(m);
@@ -476,6 +505,7 @@
     var m = markOf(it, { tip: hit.tip, dir: hit.dir, straight: false, face: sure ? (it.rod ? "" : hit.face) : "face centre", status: "ok",
       reason: sure ? "" : "You picked this face yourself. It is its exact centre only if the part is a plain rod, box or plate. Measure it once to be sure." });
     if (!it.rod) m.key = faceKey(m);
+    if (await isRough(m)) { say(ROUGH, true); return; }
     await setHidden(false);
     await placeOne(m);
     waiting.delete(it.key);
@@ -771,6 +801,7 @@
 
   /* Makes the view and the list agree with what is kept: at the start, and after Trimble cleared the view. */
   async function resync(known) {
+    if (lost.size && byHand()) await deleted();  // deleted a moment ago
     known = known || records();
     lost.clear();
     active = ""; aim = false;
@@ -783,9 +814,9 @@
     save();
     render();
   }
-  function viewerDid(redraw) {                   // Trimble reset the view, opened another view, or opened or closed a model
+  function viewerDid() {                   // Trimble reset the view, opened another view, or opened or closed a model
     viewerAct = Date.now();
-    if (!redraw || !settings.keep || !(marks.size || asleep.size)) return;
+    if (!settings.keep || !(marks.size || asleep.size)) return;
     clearTimeout(syncTimer);
     syncTimer = setTimeout(function () { job(function () { return resync(); }); }, 700);
   }
@@ -980,7 +1011,7 @@
 
   function onEvent(event, data) {
     if (event === "viewer.onSelectionChanged") selectionChanged();
-    if (event === "viewer.onPicked") release();    // every real click sends this, also on empty space
+    var onMark = event === "viewer.onPicked" && touched(data);     // every real click sends this, also on empty space
     if (event === "viewer.onSelectionChanged") escaped(data);
     if (event === "viewer.onModelStateChanged" || event === "viewer.onModelReset") readers.clear();
     if (event === "viewer.onPicked" && data) {
@@ -990,51 +1021,82 @@
         taps.set(at, [tap].concat(taps.get(at) || []).slice(0, 12));
       }
     }
-    if (event === "viewer.onPicked" && clicking && data) job(function () { return clicked(data.data); });
+    if (onMark && clicking) say("That is a mark. Press Delete to remove it, or click the rod beside it.");
+    else if (event === "viewer.onPicked" && clicking && data) job(function () { return clicked(data.data); });
     if (event === "viewer.onToolChanged" && clicking && data && data.data && data.data.new && data.data.new !== "selection") {
       clicking = ""; buttons(); say("Picking is off.");  // another tool was chosen in the viewer
     }
-    if (event === "viewer.onModelReset" || event === "view.onViewAction" || event === "viewer.onModelStateChanged") viewerDid(true);
-    if (event === "viewer.onSectionBoxChanged" && data && data.data && data.data.action === "removed") viewerDid(false);    // the first thing "Reset model" does
+    // "Reset model" says "section box removed", takes all marks away, and only then says that it was a reset. The Delete
+    // key begins in the same way! So only the last word counts, and it brings back only what went since the first.
+    if (event === "viewer.onSectionBoxChanged" && data && data.data && data.data.action === "removed") undo = [];
+    if (event === "viewer.onModelReset") {
+      if (settings.keep) undo.forEach(function (r) { if (!marks.has(r.k)) asleep.set(r.k, r); });
+      undo = [];
+    }
+    if (event === "viewer.onModelReset" || event === "viewer.onModelStateChanged") viewerDid();
+    if (event === "view.onViewAction" && data && data.data && data.data.action === "set") viewerDid();
     if (event === "viewer.onMarkupChanged" && data && data.data && data.data.action === "removed") forget(data.data.markup);
   }
   /* Esc in the 3D view, or a choice in Trimble's own lists, sends only "selection changed". But Trimble
    * sends the same by itself, twice, when a mark is removed, and coloring a mark removes the old one.
-   * So it does not count during and just after our own work, or when the same parts stay selected. */
+   * So it does not count during and just after our own work, or when the same parts stay selected.
+   * A click on the orange mark itself sends it too, sometimes before it tells what was clicked: wait for that. */
   function escaped(data) {
-    var now = JSON.stringify(data && data.data || []), same = now === lastSelection && now !== "[]";
+    var now = JSON.stringify(data && data.data || []), same = now === lastSelection && now !== "[]", key = active;
     lastSelection = now;
-    if (!busy && !same && Date.now() - ownWork > 1500) release();
+    if (busy || same || Date.now() - ownWork <= 1500) return;
+    clearTimeout(escTimer);
+    escTimer = setTimeout(function () { if (active === key && !aim && Date.now() - onActive > 600) release(); }, 250);
   }
-  /* One of our marks left the view. The user deleted it by hand, or Trimble cleared the view: "Reset model"
-   * removes every mark first and says so a second later. So wait a moment before a point is given up. */
+  /* The user clicked in the view. A click on the orange mark leaves it alone: drawing it again would take away
+   * Trimble's selection, and then Delete has nothing to delete. */
+  function touched(data) {
+    var tap = Array.isArray(data && data.data) ? data.data[0] : data && data.data, id = tap && tap.modelId === "markup" ? tap.objectRuntimeId : null;
+    if (id === null) chosen.clear(); else chosen.add(id);        // more than one with Ctrl
+    var on = marks.get(active);
+    if (id !== null && on && idsOf(on).indexOf(id) >= 0) onActive = Date.now(); else release();
+    return id !== null;
+  }
+  /* One of our marks left the view, and we did not take it away. A mark that the user selected, or one of many, was
+   * deleted by hand: that is final, at once. When all go together it can be Trimble that cleared the view
+   * ("Reset model", another view, leaving the viewer). That is told later, so wait for it. */
   function forget(markup) {
     var id = markup && markup.id;
-    if (busy || id === undefined) return;
+    if (id === undefined || mine.delete(id)) return;
     var gone = Array.from(marks.values()).find(function (m) { return m.text === id || m.dot === id; });
     if (!gone) return;
-    lost.set(id, { m: gone, at: Date.now() });
+    lost.set(id, { m: gone, at: Date.now(), hand: chosen.delete(id) });
     clearTimeout(lostTimer);
-    lostTimer = setTimeout(function () { job(giveUp); }, settings.keep ? 2500 : 0);
+    lostTimer = setTimeout(function () { job(giveUp); }, settings.keep && !byHand() ? 2500 : 120);
+  }
+  function byHand() {
+    return Array.from(lost.values()).every(function (g) { return g.hand; }) ||
+      Array.from(marks.values()).some(function (m) { return idsOf(m).some(function (i) { return i != null && !lost.has(i); }); });
   }
   async function giveUp() {
     if (!lost.size) return;
-    var list = Array.from(lost), ids = [];
-    if (settings.keep) {
-      if (list.some(function (g) { return viewerAct > g[1].at - 1500; })) return resync();
+    if (settings.keep && !byHand()) {
+      if (Array.from(lost.values()).some(function (g) { return viewerAct > g.at - 1500; })) return resync();
       if (!(await api.viewer.getModels("loaded") || []).length) return;        // the viewer is closing
     }
+    await deleted();
+    save();
+    render();
+  }
+  async function deleted() {
+    var list = Array.from(lost), ids = [], n = 0;
     lost.clear();
     list.forEach(function (g) {
       var m = g[1].m;
-      if (marks.get(m.key) !== m || (m.text !== g[0] && m.dot !== g[0])) return;               // drawn again since then
-      marks.delete(m.key);
+      if (marks.get(m.key) !== m) return;        // marked again since then
+      if (settings.keep) undo.push(record(m));
+      marks.delete(m.key); asleep.delete(m.key); n++;
       if (m.key === active) active = "";
       ids = ids.concat(idsOf(m));
     });
+    save();                                      // first: a refresh right now must not bring it back
     await removeIds(ids.filter(function (i) { return !list.some(function (g) { return g[0] === i; }); }));     // its text or its point goes too
-    save();
-    render();
+    if (n) say(plural(n, "point") + " deleted.");
   }
 
   async function start() {
